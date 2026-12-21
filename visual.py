@@ -20,6 +20,11 @@ CSS = """
 .nova-hero p {font-size:1.03rem;color:#D9E7F3;max-width:590px;margin:.35rem 0 0;line-height:1.55;}
 .nova-signal {display:inline-flex;align-items:center;gap:8px;letter-spacing:.04em;text-transform:uppercase;font-size:.69rem;font-weight:700;color:#D9E7F3;margin-bottom:8px;}
 .nova-signal::before {content:"";width:8px;height:8px;background:#FFFFFF;border-radius:50%;}
+.nova-login-hero {margin:1.3rem 0 .9rem;padding:2rem;}
+.nova-login-hero h1 {font-size:clamp(1.8rem,3vw,2.4rem);}
+.st-key-login_card {padding:1rem;max-width:100%;}
+.st-key-login_card [data-testid="stForm"] {border:0;padding:0;}
+.st-key-login_card button {min-height:44px;}
  .st-key-timeline {border-left:4px solid #183C61!important;}
 .st-key-navstage {padding:0;}
 [class*="st-key-lane_"] {border-radius:14px;padding:12px;background:color-mix(in srgb,currentColor 4%,transparent);border-top:4px solid #748797;}

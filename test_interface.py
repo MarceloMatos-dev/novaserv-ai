@@ -1,140 +1,142 @@
-"""Testes Streamlit isolados de credenciais reais, sem rede externa."""
+"""Testes reais de widgets Streamlit, com contas e banco de teste isolados."""
+import json
+import tempfile
 import unittest
 from pathlib import Path
+import streamlit as st
 from streamlit.testing.v1 import AppTest
+from acesso import hash_password
+from novaserv import Workflow, DemoRetriever, load_catalog
+from registros import ScopedAudit, Storage
+from acesso import read_accounts
 
 APP = Path(__file__).with_name("app.py")
+PASSWORD = "senha-ficticia-so-teste"
+ACCOUNTS = json.dumps({name: {"role":role, "password_hash":hash_password(PASSWORD, bytes([i])*16)}
+                       for i, (name,role) in enumerate([("usuario","user"),("outro","user"),("admin","admin")],1)})
 
 class InterfaceTests(unittest.TestCase):
     def setUp(self):
-        self.app = AppTest.from_file(str(APP), default_timeout=30)
-        # AppTest.secrets substitui st.secrets inclusive se houver secrets.toml real.
-        self.app.secrets.update({
-            "GEMINI_API_KEY": "test-placeholder",
-            "APP_ACCESS_CODE": "local-test-only",
-            "LOCAL_PERSISTENCE": "false",
-            "WEBHOOK_URL": "",
-            "WEBHOOK_TOKEN": "",
-        })
-        self.app.run()
-        self.clean()
+        st.cache_resource.clear()
+        self.directory = tempfile.TemporaryDirectory()
+        self.app = self.new_app()
 
     def tearDown(self):
-        for key in ("demo_audit", "real_audit"):
-            if key in self.app.session_state:
-                self.app.session_state[key].close()
+        st.cache_resource.clear()
+        self.directory.cleanup()
 
-    def clean(self):
-        self.assertEqual(len(self.app.exception), 0, [e.message for e in self.app.exception])
+    def new_app(self, real=False, accounts=ACCOUNTS):
+        app = AppTest.from_file(str(APP), default_timeout=30)
+        app.secrets.update({"NOVASERV_ACCOUNTS":accounts, "NOVASERV_REAL_ENABLED":str(real).lower(),
+                            "NOVASERV_DATA_DIR":self.directory.name,
+                            "NOVASERV_DATABASE_URL":"", "GEMINI_API_KEY":"test-placeholder",
+                            "WEBHOOK_URL":"", "WEBHOOK_TOKEN":""})
+        app.run()
+        self.clean(app)
+        return app
 
-    def navigate(self, page):
-        self.click(page)
+    def clean(self, app=None):
+        app = self.app if app is None else app
+        self.assertEqual(len(app.exception), 0, [e.message for e in app.exception])
 
-    def click(self, label):
-        next(b for b in self.app.button if b.label==label).click().run(timeout=30)
+    def click(self, label, app=None):
+        app = self.app if app is None else app
+        next(b for b in app.button if b.label==label).click().run(timeout=30)
+        self.clean(app)
+
+    def login(self, username="admin", app=None, password=PASSWORD):
+        app = self.app if app is None else app
+        next(i for i in app.text_input if i.label=="Usuário").set_value(username)
+        next(i for i in app.text_input if i.label=="Senha").set_value(password)
+        self.click("Entrar", app)
+
+    def scope(self, user="admin", mode="demo"):
+        return ScopedAudit(Storage(self.directory.name), read_accounts(ACCOUNTS)[user], mode)
+
+    def test_login_wrong_password_and_no_default(self):
+        self.assertFalse(any(b.label=="Assistente IA" for b in self.app.button))
+        self.login(password="incorreta")
+        self.assertTrue(any("inválidos" in e.value for e in self.app.error))
+        self.assertNotIn("identity", self.app.session_state)
+        empty = self.new_app(accounts="")
+        self.assertTrue(next(b for b in empty.button if b.label=="Entrar").disabled)
+
+    def test_user_own_tickets_and_logout(self):
+        self.login("usuario")
+        self.assertFalse(any(b.label in ("Visão geral","Painel de resultados") for b in self.app.button))
+        self.app.chat_input[0].set_value("Cliquei em phishing").run()
         self.clean()
-
-    def test_chat_navigation_feedback_and_catalog(self):
-        self.navigate("Assistente IA")
-        self.app.chat_input[0].set_value("Qual o prazo de reembolso de alimentação?").run()
-        self.clean()
-        self.assertTrue(any(x.value=="Atendimento concluído" for x in self.app.success))
         self.click("Útil")
-        self.assertEqual(self.app.session_state.demo_audit.rows()[0]["feedback"],"UTIL")
-        self.navigate("Base de conhecimento")
+        self.click("Meus chamados")
+        self.assertEqual(next(m for m in self.app.metric if m.label=="Total de chamados").value,"1")
+        self.assertFalse(any(b.label in ("Iniciar análise","Salvar situação") for b in self.app.button))
+        self.app.session_state.page = "Painel de resultados"
+        self.app.run()
+        self.clean()
+        self.assertEqual(self.app.session_state.page,"Assistente IA")
+        self.click("Sair da conta")
+        self.assertNotIn("identity", self.app.session_state)
+        self.assertNotIn("chat_demo", self.app.session_state)
+        self.assertFalse(any(b.label=="Meus chamados" for b in self.app.button))
+
+    def test_two_sessions_admin_updates_user_ticket(self):
+        self.login("usuario")
+        self.app.chat_input[0].set_value("Como solicitar auxílio-creche?").run()
+        self.clean()
+        self.click("Meus chamados")
+        admin = self.new_app()
+        self.login("admin", admin)
+        self.click("Chamados", admin)
+        self.assertEqual(next(m for m in admin.metric if m.label=="Total de chamados").value,"1")
+        self.click("Iniciar análise", admin)
+        self.click("Resolver", admin)
+        self.app.run()
+        self.clean()
+        self.assertEqual(next(m for m in self.app.metric if m.label=="Resolvidos").value,"1")
+        other = self.new_app()
+        self.login("outro", other)
+        self.click("Meus chamados", other)
+        self.assertEqual(next(m for m in other.metric if m.label=="Total de chamados").value,"0")
+
+    def test_admin_quality_and_guided_examples(self):
+        self.login()
+        self.click("Férias · recuperação")
+        self.assertEqual(self.scope().rows(),[])
+        self.click("Consultar exemplo")
+        self.assertEqual(len(self.scope().rows()),1)
+        self.click("Base de conhecimento")
         next(x for x in self.app.text_input if x.label=="Buscar procedimento, código ou termo").set_value("PROC-RH-001").run()
         self.clean()
         self.assertEqual(len(self.app.expander),1)
-        self.navigate("Visão geral")
-        self.assertEqual(self.app.metric[0].value,"1")
-        self.assertEqual(next(x for x in self.app.metric if x.label=="Satisfação").value,"100%")
-
-    def test_real_access_menu_without_network(self):
-        self.app.text_input[0].set_value("local-test-only")
-        self.click("Habilitar IA real")
-        self.assertTrue(self.app.session_state.authorized)
-        self.navigate("Painel de resultados")
-        self.assertFalse(next(b for b in self.app.button if b.label=="Avaliar recuperação (16 perguntas)").disabled)
-        self.click("Sair do modo real")
-        self.assertFalse(self.app.session_state.authorized)
-
-    def test_guided_scenarios_require_explicit_submit(self):
-        original = len(self.app.session_state.demo_audit.rows())
-        for label in ("Férias · recuperação","Phishing · segurança","Auxílio-creche · fora da base"):
-            self.navigate("Visão geral")
-            self.click(label)
-            self.assertEqual(self.app.session_state.page,"Assistente IA")
-            self.assertNotEqual(self.app.session_state.example_choice,"Escolher uma pergunta")
-            self.assertEqual(len(self.app.session_state.demo_audit.rows()),original)
-        self.click("Consultar exemplo")
-        self.assertEqual(len(self.app.session_state.demo_audit.rows()),original+1)
-        self.assertTrue(self.app.session_state.demo_audit.rows()[-1]["ticket"])
-
-    def test_dark_context(self):
-        self.app.context["theme"] = "dark"
-        self.app.run()
-        self.clean()
-        self.navigate("Painel de resultados")
-        self.click("Executar os 7 testes")
-        self.assertTrue(any(x.value=="100%" for x in self.app.metric))
-
-    def test_kanban_moves_and_audit(self):
-        self.navigate("Painel de resultados")
-        self.click("Executar os 7 testes")
-        self.navigate("Chamados")
-        self.assertEqual(sum(b.label=="Iniciar análise" for b in self.app.button),2)
-        details = [b for b in self.app.button if b.label=="Ver detalhes"]
-        target = details[-1].key.removeprefix("detail_")
-        details[-1].click().run()
-        self.clean()
-        self.assertEqual(self.app.session_state.ticket_select,target)
-        self.click("Iniciar análise")
-        self.assertEqual(sum(r.get("situacao_chamado")=="EM_ANALISE" for r in self.app.session_state.demo_audit.rows()),1)
-        self.click("Resolver")
-        self.assertEqual(sum(r.get("situacao_chamado")=="RESOLVIDO" for r in self.app.session_state.demo_audit.rows()),1)
-        self.click("Reabrir")
-        self.assertEqual(sum(r.get("situacao_chamado")=="ABERTO" for r in self.app.session_state.demo_audit.rows()),2)
-        self.assertEqual(sum(e["evento"]=="CHAMADO_ATUALIZADO_LOCAL" for e in self.app.session_state.demo_audit.events()),3)
-        self.app.radio[0].set_value("Tabela").run()
-        self.clean()
-        self.assertGreater(len(self.app.dataframe),0)
-
-    def test_receipt_visible_and_searchable(self):
-        from novaserv import Workflow, DemoRetriever, load_catalog
-        from test_novaserv import mock_receipt
-        self.app.text_input[0].set_value("local-test-only")
-        self.click("Habilitar IA real")
-        audit = self.app.session_state.real_audit
-        catalog = load_catalog()
-        flow = Workflow(catalog, DemoRetriever(catalog), audit, live=True,
-                        notify=lambda p:("HTTP_REAL",200,mock_receipt(p)))
-        row = flow.run("Recebi phishing")
-        self.navigate("Chamados")
-        self.assertEqual(next(x for x in self.app.metric if x.label=="Triagens confirmadas").value,"1")
-        self.assertTrue(any("Triagem confirmada" in x.value for x in self.app.success))
-        next(x for x in self.app.text_input if x.label=="Buscar ticket, Trace ID ou execução n8n").set_value("42").run()
-        self.clean()
-        self.assertEqual(self.app.session_state.ticket_select,row["trace_id"])
-        self.navigate("Painel de resultados")
-        self.assertTrue(any("Recibo n8n validado" in x.value for x in self.app.markdown))
-    def test_quality_resilience_ticket_and_reset(self):
-        self.navigate("Painel de resultados")
+        self.click("Painel de resultados")
         self.click("Executar os 7 testes")
         self.assertTrue(any(x.value=="100%" for x in self.app.metric))
         self.click("Executar os 6 testes simulados")
         self.assertTrue(any(x.value=="6/6" for x in self.app.metric))
-        self.navigate("Chamados")
-        next(x for x in self.app.selectbox if x.label=="Atualizar situação local").set_value("EM_ANALISE")
-        self.click("Salvar situação")
-        self.assertEqual(sum(r.get("situacao_chamado")=="EM_ANALISE" for r in self.app.session_state.demo_audit.rows()),1)
-        next(x for x in self.app.selectbox if x.label=="Prioridade").set_value("ALTA").run()
-        self.clean()
-        self.assertEqual(len(next(x for x in self.app.selectbox if x.label=="Selecionar chamado").options),1)
-        self.navigate("Painel de resultados")
-        next(x for x in self.app.checkbox if x.label=="Entendo e desejo começar um novo lote").check().run()
-        self.click("Iniciar novo lote")
-        self.assertEqual(self.app.session_state.demo_audit.rows(),[])
-        self.assertEqual(self.app.session_state.demo_audit.report("quality"),[])
+        self.assertEqual(len(self.scope().rows()),8)
+
+    def test_configured_real_mode_without_network(self):
+        app=self.new_app(real=True)
+        self.login("admin",app)
+        self.click("Painel de resultados",app)
+        self.assertFalse(next(b for b in app.button if b.label=="Avaliar recuperação (16 perguntas)").disabled)
+        next(r for r in app.radio if r.label=="Ambiente da operação").set_value("Demonstração").run()
+        self.clean(app)
+        self.assertTrue(next(b for b in app.button if b.label=="Avaliar recuperação (16 perguntas)").disabled)
+
+    def test_receipt_visible_and_searchable(self):
+        from test_novaserv import mock_receipt
+        app=self.new_app(real=True)
+        self.login("admin",app)
+        audit=self.scope(mode="real")
+        catalog=load_catalog()
+        flow=Workflow(catalog,DemoRetriever(catalog),audit,live=True,notify=lambda p:("HTTP_REAL",200,mock_receipt(p)))
+        row=flow.run("Recebi phishing")
+        self.click("Chamados",app)
+        self.assertEqual(next(x for x in app.metric if x.label=="Triagens confirmadas").value,"1")
+        next(x for x in app.text_input if x.label=="Buscar ticket, Trace ID ou execução n8n").set_value("42").run()
+        self.clean(app)
+        self.assertEqual(app.session_state.ticket_select,row["trace_id"])
 
 if __name__=="__main__":
     unittest.main(verbosity=2)

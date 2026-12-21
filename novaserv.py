@@ -14,7 +14,7 @@ from threading import RLock
 from pathlib import Path
 from recuperacao import decide
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 MODEL = "gemini-3.1-flash-lite"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 THRESHOLD = 0.50

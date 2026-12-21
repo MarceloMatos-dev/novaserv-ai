@@ -1,5 +1,4 @@
-"""NovaServ AI 2.4 — aplicação Streamlit do Projeto Integrador SENAI."""
-import hmac
+"""NovaServ AI 2.5 — aplicação Streamlit do Projeto Integrador SENAI."""
 import json
 import os
 import re
@@ -18,6 +17,8 @@ from novaserv import (
     FAIL, TICKET_STATES, ACK_PROTOCOL,
 )
 
+from acesso import LoginLimiter, authenticate, new_session, read_accounts, valid_session
+from registros import Storage, ScopedAudit
 from recuperacao import RETRIEVAL_CASES, evaluate_retrieval
 from visual import CSS, BRAND, HERO, METHODS, CHART_LIGHT, CHART_DARK, LABEL_LIGHT, LABEL_DARK
 
@@ -33,6 +34,53 @@ def setting(key, default=""):
     except (FileNotFoundError, st.errors.StreamlitSecretNotFoundError):
         return os.environ.get(key, default)
 
+@st.cache_resource
+def login_limiter():
+    return LoginLimiter()
+
+ss = st.session_state
+try:
+    accounts = read_accounts(setting("NOVASERV_ACCOUNTS"))
+except (ValueError, TypeError):
+    accounts = {}
+
+account = valid_session(accounts, ss.get("identity"))
+if not account:
+    if ss.get("identity"):
+        ss.clear()
+        ss["session_expired"] = True
+    _, entry, _ = st.columns([1, 2.3, 1])
+    with entry:
+        st.markdown(BRAND, unsafe_allow_html=True)
+        st.markdown("""<div class="nova-hero nova-login-hero"><h1>Seu atendimento começa aqui.</h1>
+        <p>Consulte procedimentos, acompanhe seus chamados e acesse as ferramentas do seu perfil.</p></div>""", unsafe_allow_html=True)
+        with st.container(border=True, key="login_card"):
+            st.title("Entrar")
+            st.caption("Utilize as credenciais fornecidas pelo administrador.")
+            if ss.pop("session_expired", False):
+                st.info("Sessão encerrada. Entre novamente.")
+            if not accounts:
+                st.warning("Acesso indisponível. O administrador precisa configurar as contas.")
+            with st.form("login", clear_on_submit=True):
+                username = st.text_input("Usuário", max_chars=64, placeholder="Seu usuário")
+                password = st.text_input("Senha", type="password", max_chars=256)
+                submitted = st.form_submit_button("Entrar", type="primary", width="stretch", disabled=not accounts)
+            if submitted:
+                if not login_limiter().allow(username):
+                    st.error("Muitas tentativas. Aguarde um minuto e tente novamente.")
+                else:
+                    found = authenticate(accounts, username, password)
+                    if found:
+                        ss.clear()
+                        ss["identity"] = new_session(found)
+                        st.rerun()
+                    st.error("Usuário ou senha inválidos.")
+            st.caption("Não existe cadastro público. Solicite acesso ao administrador.")
+    st.stop()
+
+ss["identity"]["touched"] = time.monotonic()
+is_admin = account.admin
+
 @st.cache_data
 def catalog():
     return load_catalog()
@@ -41,16 +89,27 @@ def catalog():
 def semantic_index():
     return SemanticRetriever(catalog())
 
+@st.cache_resource
+def shared_storage(directory, database_url):
+    return Storage(directory, database_url)
+
 docs = catalog()
 api_key = setting("GEMINI_API_KEY")
-access_code = setting("APP_ACCESS_CODE")
 model = setting("GEMINI_MODEL", MODEL)
 url = setting("WEBHOOK_URL")
 token = setting("WEBHOOK_TOKEN")
-local_persistence = setting("LOCAL_PERSISTENCE", "false").strip().lower() in ("true", "1", "yes")
-db_path = Path(__file__).with_name("dados_locais") / "novaserv_v2.db"
+real_enabled = setting("NOVASERV_REAL_ENABLED", "false").strip().lower() in ("true", "1", "yes") and bool(api_key)
+try:
+    store = shared_storage(setting("NOVASERV_DATA_DIR", str(Path(__file__).with_name("dados_locais"))),
+                           setting("NOVASERV_DATABASE_URL"))
+except Exception:
+    st.error("Armazenamento indisponível. Contate o administrador.")
+    if st.button("Sair"):
+        ss.clear()
+        st.rerun()
+    st.stop()
 
-PAGES = ["Visão geral", "Assistente IA", "Chamados", "Base de conhecimento", "Painel de resultados"]
+PAGES = ["Visão geral", "Assistente IA", "Chamados", "Base de conhecimento", "Painel de resultados"] if is_admin else ["Assistente IA", "Chamados", "Base de conhecimento"]
 LABELS = {AUTO:"Concluído automaticamente", CRITICAL:"Escalonado crítico",
           OUTSIDE:"Fora da base", INVALID:"Entrada rejeitada", FAIL:"Falha de integração"}
 COLORS = {AUTO:"#18794e", CRITICAL:"#b42318", OUTSIDE:"#b15d07", INVALID:"#65758b", FAIL:"#8555a1"}
@@ -63,89 +122,56 @@ EXAMPLES = [
     "Cliquei em um link de phishing. O que devo fazer?",
     "Como solicitar auxílio-creche?",
 ]
-
-ss = st.session_state
-if "demo_audit" not in ss:
-    ss.demo_audit = Audit()
-for key, value in (("authorized", False), ("chat_demo", []), ("chat_real", []),
-                   ("failed_logins", 0), ("lock_until", 0.0), ("page", PAGES[0])):
+for key, value in (("chat_demo", []), ("chat_real", []), ("page", PAGES[0])):
     if key not in ss:
         ss[key] = value
-
-def logout():
-    ss.authorized = False
-    previous = ss.pop("real_audit", None)
-    if previous:
-        previous.close()
-    ss.chat_real = []
-
-if ss.authorized and (not api_key or not access_code):
-    logout()
+if ss.page not in PAGES:
+    ss.page = PAGES[0]
 
 def go(page):
-    ss.page = page
+    if page in PAGES:
+        ss.page = page
 
 def prepare_example(query):
-    # Só preenche a pergunta e abre o assistente; nenhuma chamada externa.
     if query in EXAMPLES:
         ss["pending_example"] = query
         ss.page = "Assistente IA"
 
-
-brand, access = st.columns([4, 1.3], vertical_alignment="center")
+brand, access = st.columns([4, 1.7], vertical_alignment="center")
 with brand:
     st.markdown(BRAND, unsafe_allow_html=True)
 with access:
-    with st.popover("● IA real ativa" if ss.authorized else "○ Acesso à IA", width="stretch"):
-        if ss.authorized:
-            st.success("IA real habilitada")
-            st.caption(f"Modelo: {model}")
-            st.caption("Webhook HTTPS configurado" if url and token else "Notificação local (sem webhook)")
-            st.button("Sair do modo real", width="stretch", on_click=logout)
-        else:
-            st.info("Modo demonstração · sem API")
-            if api_key and access_code:
-                with st.form("acesso_real", clear_on_submit=True):
-                    entered = st.text_input("Código de acesso ao modo real", type="password")
-                    if st.form_submit_button("Habilitar IA real", width="stretch", type="primary"):
-                        wait = max(0, ss.lock_until - time.monotonic())
-                        if wait:
-                            st.warning(f"Aguarde {int(wait)+1} segundos antes de tentar novamente.")
-                        elif hmac.compare_digest(entered.encode(), access_code.encode()):
-                            ss.authorized, ss.failed_logins, ss.lock_until = True, 0, 0.0
-                            st.rerun()
-                        else:
-                            ss.failed_logins += 1
-                            if ss.failed_logins >= 5:
-                                ss.lock_until = time.monotonic() + 60
-                                ss.failed_logins = 0
-                            st.error("Código incorreto.")
-            else:
-                st.caption("O modo real requer GEMINI_API_KEY e APP_ACCESS_CODE nos Secrets.")
-NAV_ICONS = [":material/dashboard:", ":material/forum:", ":material/confirmation_number:",
-             ":material/library_books:", ":material/monitoring:"]
+    with st.popover("Administrador" if is_admin else "Minha conta", width="stretch", icon=":material/account_circle:"):
+        st.write("**Usuário:**", account.username)
+        st.caption("Administrador · gestão da operação" if is_admin else "Usuário · atendimento e consultas")
+        st.caption("IA real habilitada na configuração" if real_enabled else "Modo demonstração · sem API")
+        if st.button("Sair da conta", width="stretch"):
+            ss.clear()
+            st.rerun()
+nav_icons = {"Visão geral":":material/dashboard:", "Assistente IA":":material/forum:",
+             "Chamados":":material/confirmation_number:", "Base de conhecimento":":material/library_books:",
+             "Painel de resultados":":material/monitoring:"}
 with st.container(key="navigation", horizontal=True, wrap=True):
-    for name, icon in zip(PAGES,NAV_ICONS):
-        st.button(name, key=f"nav_{PAGES.index(name)}", icon=icon,
+    for name in PAGES:
+        st.button("Meus chamados" if name=="Chamados" and not is_admin else name, key=f"nav_{name}", icon=nav_icons[name],
                   type="primary" if ss.page == name else "secondary",
                   on_click=go, args=(name,), width="content")
 
-live = ss.authorized
-if live and "real_audit" not in ss:
-    try:
-        ss.real_audit = Audit(db_path if local_persistence else None)
-    except (OSError, RuntimeError, ValueError, sqlite3.Error):
-        ss.real_audit = Audit()
-        st.warning("Não foi possível abrir o banco local. Registros permanecerão temporários nesta sessão.")
-audit = ss.real_audit if live else ss.demo_audit
+if is_admin and real_enabled:
+    current_mode = st.radio("Ambiente da operação", ["IA real", "Demonstração"], horizontal=True, key="admin_mode")
+    live = current_mode == "IA real"
+else:
+    live = real_enabled
+
+audit = ScopedAudit(store, account, "real" if live else "demo")
 chat_key = "chat_real" if live else "chat_demo"
 page = ss.page
-
-# As duas modalidades têm históricos independentes.
 mode_description = (f"IA real · {model} · FAISS semântico · " +
                     ("Webhook HTTPS configurado" if url and token else "Notificações locais")) if live else (
                     "Demonstração · respostas do catálogo por palavras-chave · sem API externa")
 st.caption(mode_description + f" · v{APP_VERSION} · Utilize somente dados fictícios.")
+if not store.database_url:
+    st.caption("Registros compartilhados nesta instância. Em hospedagem temporária, podem desaparecer após reinício ou escala.")
 
 class LazySemantic:
     def search(self, query):
@@ -254,15 +280,21 @@ def friendly_answer(row, *, allow_feedback=False):
     # Texto externo pode conter marcação; remover imagens/links embutidos, sem HTML.
     reply = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", row["resposta"])
     st.markdown(reply, unsafe_allow_html=False)
-    a,b,c = st.columns(3)
-    a.metric("Fonte", row["doc_id"] or "—")
-    b.metric("Latência", f"{row['latencia_ms']:.0f} ms")
-    c.metric("Tentativas API", row["tentativas_api"])
-    st.caption(f"{row['trace_id']} · {row['status']} · {row['modo']}")
+    if is_admin:
+        a,b,c = st.columns(3)
+        a.metric("Fonte", row["doc_id"] or "—")
+        b.metric("Latência", f"{row['latencia_ms']:.0f} ms")
+        c.metric("Tentativas API", row["tentativas_api"])
+        st.caption(f"{row['trace_id']} · {row['status']} · {row['modo']}")
+    else:
+        st.caption("Fonte: " + (row["doc_id"] or "Sem procedimento correspondente"))
     if row.get("ticket"):
-        st.write(f"**Ticket:** {row['ticket']} · {row.get('situacao_chamado') or 'ABERTO'} · {row['notificacao']}")
-        show_receipt(row)
-    if row.get("metodo_recuperacao"):
+        st.write(f"**Ticket:** {row['ticket']} · {TICKET_LABELS.get(row.get('situacao_chamado'), 'Aberto')}")
+        if is_admin:
+            show_receipt(row)
+        elif row.get("notificacao") != "HTTP_REAL" or not has_receipt(row):
+            st.caption("Registro disponível no sistema; triagem externa não confirmada.")
+    if is_admin and row.get("metodo_recuperacao"):
         with st.expander("Rastreabilidade da recuperação"):
             st.write("Método:", METHODS.get(row["metodo_recuperacao"], row["metodo_recuperacao"]))
             if row.get("score_original") is not None:
@@ -303,7 +335,7 @@ def recent_table(rows):
                    "Ticket":r["ticket"], "Latência (ms)":r["latencia_ms"]} for r in reversed(rows[-5:])],
                  hide_index=True, width="stretch")
 
-if page == "Visão geral":
+if page == "Visão geral" and is_admin:
     st.markdown(HERO, unsafe_allow_html=True)
     rows = audit.rows()
     metrics(rows, audit.report("quality"))
@@ -328,9 +360,15 @@ if page == "Visão geral":
     charts(rows)
     st.subheader("Atendimentos recentes")
     recent_table(rows)
+    with st.expander("Contas e permissões"):
+        st.dataframe([{"Usuário": a.username, "Perfil": "Administrador" if a.admin else "Usuário"} for a in accounts.values()],
+                     hide_index=True, width="stretch")
+        st.caption("O administrador configura as contas nos Secrets. Senhas e hashes não são exibidos.")
 
 elif page == "Assistente IA":
     st.title("Assistente IA")
+    if not is_admin:
+        st.text("Olá, " + account.username + "! Como podemos ajudar?")
     st.caption("Cada pergunta é consultada independentemente. O histórico visual não é enviado como contexto ao modelo.")
     conversation, guide = st.columns([2.3, 1], gap="medium")
     with guide:
@@ -370,28 +408,29 @@ elif page == "Assistente IA":
         st.rerun()
 
 elif page == "Chamados":
-    st.title("Central de chamados")
-    st.caption("Gerencie o fluxo de trabalho no lote ativo. As mudanças de situação são locais e não alteram sistemas externos.")
+    st.title("Central de chamados" if is_admin else "Meus chamados")
+    st.caption("Gerencie os chamados de todos os usuários." if is_admin else "Acompanhe somente os seus chamados; a equipe administrativa atualiza a situação.")
+    st.button("Atualizar chamados", icon=":material/refresh:", help="Consultar novamente a situação dos chamados.")
     rows = [r for r in audit.rows() if r.get("ticket")]
-    a,b,c,d,e = st.columns(5)
+    if is_admin:
+        a,b,c,d,e = st.columns(5)
+        b.metric("Críticos não resolvidos", sum(r.get("prioridade")=="ALTA" and r.get("situacao_chamado")!="RESOLVIDO" for r in rows), border=True)
+        e.metric("Triagens confirmadas", sum(has_receipt(r) for r in rows), border=True, help="Recibos do n8n validados no lote ativo.")
+    else:
+        a,b,c,d = st.columns(4)
+        b.metric("Abertos", sum(r.get("situacao_chamado")=="ABERTO" for r in rows), border=True)
     a.metric("Total de chamados", len(rows), border=True)
-    b.metric("Críticos não resolvidos", sum(r.get("prioridade")=="ALTA" and r.get("situacao_chamado")!="RESOLVIDO" for r in rows), border=True)
     c.metric("Em análise", sum(r.get("situacao_chamado")=="EM_ANALISE" for r in rows), border=True)
     d.metric("Resolvidos", sum(r.get("situacao_chamado")=="RESOLVIDO" for r in rows), border=True)
-    e.metric("Triagens confirmadas", sum(has_receipt(r) for r in rows), border=True, help="Recibos do n8n validados no lote ativo.")
     st.subheader("Fila de atendimento")
     p1,p2,p3 = st.columns(3)
     priority = p1.selectbox("Prioridade", ["Todas","ALTA","NORMAL"])
     situation = p2.selectbox("Situação", ["Todas"] + list(TICKET_STATES), format_func=lambda x:TICKET_LABELS.get(x,x))
-    needle = p3.text_input("Buscar ticket, Trace ID ou execução n8n")
+    needle = p3.text_input("Buscar ticket, Trace ID ou execução n8n" if is_admin else "Buscar pelo número do chamado")
     view = st.radio("Exibição", ["Quadro","Tabela"], horizontal=True, key="ticket_view")
     filtered = [r for r in rows if (priority=="Todas" or r.get("prioridade")==priority)
                 and (situation=="Todas" or r.get("situacao_chamado")==situation)
                 and (not needle or needle.casefold() in f"{r['ticket']} {r['trace_id']} {r.get('n8n_execucao_id') or ''}".casefold())]
-
-    def move_ticket(trace, new_state):
-        audit.update_ticket(trace,new_state)
-        ss["ticket_notice"] = "Situação local atualizada: " + TICKET_LABELS[new_state]
 
     def choose_ticket(trace):
         ss["ticket_select"] = trace
@@ -399,7 +438,7 @@ elif page == "Chamados":
     if ss.get("ticket_notice"):
         st.toast(ss.pop("ticket_notice"),icon=":material/check_circle:")
     if view == "Quadro":
-        st.caption("Use os botões de cada cartão para mudar a situação. Todos os movimentos ficam na auditoria.")
+        st.caption("Use os botões para mudar a situação." if is_admin else "Acompanhe as etapas do atendimento.")
         for lane, state in zip(st.columns(3, gap="medium"), TICKET_STATES):
             group = [r for r in filtered if (r.get("situacao_chamado") or "ABERTO")==state]
             group.sort(key=lambda r:(r.get("prioridade")!="ALTA",r.get("timestamp","")))
@@ -413,13 +452,17 @@ elif page == "Chamados":
                         prio = item.get("prioridade") or "NORMAL"
                         with st.container(key=f"card_{prio}_{trace}"):
                             st.markdown(f"**{LABELS.get(item['status'],item['status'])}**")
-                            st.caption(f"{item['ticket']} · {trace}")
+                            st.caption(f"{item['ticket']} · {trace}" if is_admin else item["ticket"])
+                            if is_admin:
+                                st.text("Solicitante: " + item["usuario"])
                             if prio=="ALTA":
                                 st.markdown(":red-badge[Prioridade alta]")
                             else:
                                 st.markdown(":gray-badge[Prioridade normal]")
                             st.caption("Segurança da Informação" if prio=="ALTA" else "Central de Atendimento")
-                            if has_receipt(item):
+                            if not is_admin:
+                                st.caption("Triagem externa confirmada" if has_receipt(item) else "Triagem externa não confirmada")
+                            elif has_receipt(item):
                                 st.markdown(":green-badge[Triagem confirmada]")
                                 st.caption(f"Execução n8n: {item['n8n_execucao_id']}")
                             elif item.get("notificacao")=="HTTP_REAL":
@@ -432,15 +475,20 @@ elif page == "Chamados":
                                 st.markdown(":gray-badge[Registro local]")
                             next_state = {"ABERTO":"EM_ANALISE","EM_ANALISE":"RESOLVIDO","RESOLVIDO":"ABERTO"}[state]
                             action = {"ABERTO":"Iniciar análise","EM_ANALISE":"Resolver","RESOLVIDO":"Reabrir"}[state]
-                            st.button(action,key=f"move_{trace}",icon=":material/arrow_forward:",
-                                      width="stretch",type="primary",on_click=move_ticket,args=(trace,next_state))
+                            if is_admin and st.button(action,key=f"move_{trace}",icon=":material/arrow_forward:",
+                                      width="stretch",type="primary"):
+                                audit.update_ticket(trace, next_state)
+                                ss["ticket_notice"] = "Situação local atualizada: " + TICKET_LABELS[next_state]
+                                st.rerun()
                             st.button("Ver detalhes",key=f"detail_{trace}",width="stretch",
                                       on_click=choose_ticket,args=(trace,))
     elif filtered:
-        st.dataframe([{"Ticket":r["ticket"],"Trace ID":r["trace_id"],"Prioridade":r.get("prioridade"),
-                       "Situação":TICKET_LABELS.get(r.get("situacao_chamado"),"Aberto"),"Origem":r["status"],
-                       "Notificação":r["notificacao"],"HTTP":r["http_status"],"Execução n8n":r.get("n8n_execucao_id"),"Modo":r["modo"]} for r in filtered],
-                     hide_index=True, width="stretch")
+        table = [{"Ticket":r["ticket"],"Prioridade":r.get("prioridade"),
+                  "Situação":TICKET_LABELS.get(r.get("situacao_chamado"),"Aberto"),
+                  **({"Usuário":r["usuario"],"Trace ID":r["trace_id"],"Origem":r["status"],
+                      "Notificação":r["notificacao"],"HTTP":r["http_status"],"Execução n8n":r.get("n8n_execucao_id"),
+                      "Modo":r["modo"]} if is_admin else {})} for r in filtered]
+        st.dataframe(table, hide_index=True, width="stretch")
     if filtered:
         options = [r["trace_id"] for r in filtered]
         if ss.get("ticket_select") not in options:
@@ -450,24 +498,28 @@ elif page == "Chamados":
         detail = audit.get(selected)
         with st.container(border=True):
             st.subheader(detail["ticket"])
-            st.caption(f"{detail['trace_id']} · {detail['status']} · {detail.get('prioridade','NORMAL')}")
+            st.caption(f"{TICKET_LABELS.get(detail.get('situacao_chamado'), 'Aberto')} · Prioridade {detail.get('prioridade','NORMAL')}")
             st.write("Fonte:", detail["doc_id"] or "Sem documento")
-            st.write("Notificação:", detail["notificacao"])
-            show_receipt(detail)
-            with st.form(f"ticket_{selected}"):
-                initial = detail.get("situacao_chamado") or "ABERTO"
-                new = st.selectbox("Atualizar situação local", TICKET_STATES, index=TICKET_STATES.index(initial),
-                                   format_func=lambda x:TICKET_LABELS[x])
-                if st.form_submit_button("Salvar situação", type="primary"):
-                    audit.update_ticket(selected, new)
-                    st.rerun()
+            if is_admin:
+                st.caption(f"{detail['trace_id']} · {detail['status']}")
+                st.write("Notificação:", detail["notificacao"])
+                show_receipt(detail)
+                st.text("Solicitante: " + detail["usuario"])
+            if is_admin:
+                with st.form(f"ticket_{selected}"):
+                    initial = detail.get("situacao_chamado") or "ABERTO"
+                    new = st.selectbox("Atualizar situação local", TICKET_STATES, index=TICKET_STATES.index(initial),
+                                       format_func=lambda x:TICKET_LABELS[x])
+                    if st.form_submit_button("Salvar situação", type="primary"):
+                        audit.update_ticket(selected, new)
+                        st.rerun()
             st.caption("Mudanças ficam registradas nos logs de auditoria do lote.")
             st.subheader("Histórico de movimentações")
             changes = [e for e in audit.events() if e["trace_id"]==selected and e["evento"]=="CHAMADO_ATUALIZADO_LOCAL"]
             if changes:
                 for change in changes:
                     st.write(f"{TICKET_LABELS.get(change['anterior'],change['anterior'])} → {TICKET_LABELS.get(change['atual'],change['atual'])}")
-                    st.caption(change["timestamp"][:19].replace("T"," ")+" UTC")
+                    st.caption(change["timestamp"][:19].replace("T"," ")+" UTC · "+change.get("ator", "—"))
             else:
                 st.caption("Nenhuma alteração local desde a abertura.")
     else:
@@ -491,19 +543,14 @@ elif page == "Base de conhecimento":
             st.write(d["conteudo_limpo"])
     if not filtered:
         st.info("Nenhum procedimento encontrado.")
-    st.download_button("Baixar catálogo tratado (JSON)",json.dumps(docs,ensure_ascii=False,indent=2),
-                       "catalogo_conhecimento_curated.json","application/json")
+    if is_admin:
+        st.download_button("Baixar catálogo tratado (JSON)",json.dumps(docs,ensure_ascii=False,indent=2),
+                           "catalogo_conhecimento_curated.json","application/json")
     st.caption(f"No modo real: {EMBEDDING_MODEL} · FAISS IndexFlatIP · limiar vetorial {THRESHOLD:.2f} · expansão de consultas e regras de domínio auditáveis.")
 
-else:
+elif page == "Painel de resultados" and is_admin:
     st.title("Painel de resultados")
-    st.caption(f"Lote ativo: {audit.batch} · " + ("SQLite em disco (uso local privado)" if audit.path else "SQLite em memória, isolado por sessão"))
-    if audit.path and len(audit.batches()) > 1:
-        old = st.selectbox("Lotes locais disponíveis", audit.batches(), index=0)
-        if st.button("Abrir lote local selecionado", disabled=old==audit.batch):
-            audit.select_batch(old)
-            ss[chat_key] = []
-            st.rerun()
+    st.caption(f"Operação: {audit.batch} · " + store.description)
     rows = audit.rows()
     quality = audit.report("quality")
     resilience = audit.report("resilience")
@@ -513,7 +560,7 @@ else:
     with tabs[0]:
         st.subheader("Avaliação de qualidade")
         st.caption("Sete cenários com status, documento, termos obrigatórios, retentativa, ticket e confirmação por recibo quando o webhook está configurado. "
-                   "No modo real, pode consumir Gemini e gerar webhooks. A verificação é objetiva, não uma avaliação factual completa.")
+                   "Os atendimentos de teste são registrados na conta administrativa. No modo real, podem consumir Gemini e gerar webhooks. A verificação é objetiva, não uma avaliação factual completa.")
         if st.button("Executar os 7 testes",type="primary"):
             with st.spinner("Executando a bateria de qualidade…"):
                 audit.save_report("quality", evaluate(workflow(), expect_http=bool(live and url and token)))
@@ -533,7 +580,7 @@ else:
         statuses = st.multiselect("Filtrar por status", list(LABELS), format_func=lambda x:LABELS[x])
         visible = [r for r in rows if not statuses or r["status"] in statuses]
         if visible:
-            cols = ["trace_id","status","doc_id","score","metodo_recuperacao","score_original","score_expansao","regra_recuperacao","ticket","prioridade","situacao_chamado","notificacao",
+            cols = ["usuario","perfil","trace_id","status","doc_id","score","metodo_recuperacao","score_original","score_expansao","regra_recuperacao","ticket","prioridade","situacao_chamado","notificacao",
                     "http_status","n8n_execucao_id","n8n_destino","n8n_status_triagem","latencia_ms","tentativas_api","tentativas_geracao","feedback","modo"]
             st.dataframe([{k:r.get(k) for k in cols} for r in visible],hide_index=True,width="stretch",
                          column_config={"score":st.column_config.NumberColumn("Score",format="%.4f"),
@@ -628,15 +675,4 @@ else:
                 st.download_button("Recuperação JSON",json.dumps(retrieval,ensure_ascii=False,indent=2),"avaliacao_recuperacao.json","application/json")
         else:
             st.info("Execute testes ou consultas para gerar evidências.")
-    st.divider()
-    with st.expander("Gerenciar lote"):
-        st.write("Um novo lote começa sem registros. " + ("Os anteriores permanecem no banco local." if audit.path else "Os registros em memória serão descartados; exporte antes."))
-        confirm = st.checkbox("Entendo e desejo começar um novo lote")
-        if st.button("Iniciar novo lote",disabled=not confirm):
-            if audit.path:
-                audit.begin_batch()
-            else:
-                audit.close()
-                ss["real_audit" if live else "demo_audit"] = Audit()
-            ss[chat_key] = []
-            st.rerun()
+    st.caption("Os registros da operação compartilhada não são apagados por sessão. Exporte as evidências para arquivamento.")

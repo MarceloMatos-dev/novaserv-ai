@@ -1,17 +1,12 @@
 FROM python:3.12-slim
-
 WORKDIR /app
-
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV HOME=/tmp
-
+ENV NOVASERV_DATA_DIR=/tmp/novaserv-v25
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-
-COPY app.py novaserv.py recuperacao.py visual.py catalogo.json ./
+COPY app.py novaserv.py recuperacao.py visual.py acesso.py registros.py catalogo.json ./
 COPY .streamlit/config.toml .streamlit/config.toml
-
 EXPOSE 80
-
 CMD ["python", "-m", "streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=80", "--server.headless=true"]
