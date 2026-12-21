@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+__pycache__
+.streamlit/secrets.toml
+secrets.toml
+.env
+.env.*
+dados_locais/
+*.db
+*.db-*
+*.zip
