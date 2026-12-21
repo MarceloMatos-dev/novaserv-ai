@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+.streamlit/secrets.toml
+secrets.toml
+*.db
+*.db-*
+registros_atendimento.csv
+observabilidade_logs.jsonl
+avaliacao_qualidade.json
+.pytest_cache/
+
+# Persistência local privada da v2 e evidências geradas
+dados_locais/
+NovaServ_Evidencias_*.zip
+testes_resiliencia_simulados.json
+avaliacao_recuperacao.json

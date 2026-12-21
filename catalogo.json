@@ -1,0 +1,42 @@
+[
+  {
+    "doc_id": "PROC-RH-001",
+    "departamento": "Recursos Humanos",
+    "titulo": "Política de Reembolso de Despesas Corporativas",
+    "versao": "v2.4",
+    "criticidade": "NORMAL",
+    "conteudo_bruto": "   POLÍTICA DE REEMBOLSO   -   NOVASERV\n        O colaborador deve solicitar reembolso de alimentação e transporte em viagens a serviço pelo portal interno em até 10 dias corridos após o retorno.\n        Limites diários: Alimentação até R$ 95,00/dia (São Paulo e Rio de Janeiro) e R$ 75,00/dia (demais cidades).\n        Transporte por aplicativo exige justificativa de trajeto e nota fiscal/recibo nominal. Bebidas alcoólicas não são reembolsáveis.   "
+  },
+  {
+    "doc_id": "PROC-TI-002",
+    "departamento": "Tecnologia da Informação",
+    "titulo": "Procedimento de Reset de Senha e Acesso VPN",
+    "versao": "v3.1",
+    "criticidade": "NORMAL",
+    "conteudo_bruto": "   PROCEDIMENTO TI - ACESSO REMOTO E SENHAS\n        Para redefinir a senha de rede, acesse portal.novaserv.com.br/senha utilizando o segundo fator de autenticação (MFA).\n        Caso a conta esteja bloqueada por tentativas excedidas ou o colaborador tenha perdido o dispositivo MFA, é obrigatório abrir chamado de suporte N2 para validação de identidade por vídeo.\n        O acesso VPN é liberado automaticamente apenas para notebooks corporativos homologados.   "
+  },
+  {
+    "doc_id": "PROC-COMP-003",
+    "departamento": "Compras e Suprimentos",
+    "titulo": "Fluxo de Aquisição de Software e Equipamentos",
+    "versao": "v1.8",
+    "criticidade": "NORMAL",
+    "conteudo_bruto": "   FLUXO DE COMPRAS INTERNAS\n        Compras de equipamentos de TI ou licenças de software de até R$ 2.500,00 exigem aprovação do gestor direto via sistema ERP.\n        Valores acima de R$ 2.500,00 exigem 3 cotações formais e aprovação da Diretoria Financeira, com prazo médio de análise de 5 dias úteis.   "
+  },
+  {
+    "doc_id": "PROC-RH-004",
+    "departamento": "Recursos Humanos",
+    "titulo": "Solicitação de Férias e Banco de Horas",
+    "versao": "v2.0",
+    "criticidade": "NORMAL",
+    "conteudo_bruto": "   REGRAS DE FÉRIAS E BANCO DE HORAS\n        As férias devem ser programadas no sistema de RH com antecedência mínima de 30 dias corridos e aprovação do gestor.\n        O saldo de banco de horas deve ser compensado em até 90 dias; horas não compensadas no prazo são convertidas em pagamento na folha subsequente.   "
+  },
+  {
+    "doc_id": "PROC-SEC-005",
+    "departamento": "Segurança da Informação",
+    "titulo": "Protocolo de Incidentes de Segurança e Vazamento de Dados",
+    "versao": "v4.0",
+    "criticidade": "ALTA",
+    "conteudo_bruto": "   PROTOCOLO CRÍTICO DE SEGURANÇA (LGPD)\n        Qualquer suspeita de phishing, perda de notebook corporativo, exposição de credenciais ou vazamento de dados de clientes deve ser comunicada imediatamente ao CSIRT.\n        Este tipo de ocorrência exige escalonamento prioritário imediato para a equipe de Segurança da Informação e bloqueio preventivo de credenciais.   "
+  }
+]

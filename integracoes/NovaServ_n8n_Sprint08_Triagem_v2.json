@@ -1,0 +1,330 @@
+{
+  "name": "NovaServ AI - Sprint 08 - Triagem e Recibo v2",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "novaserv-sprint08-v2-chamados",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "b2441a6c-5dd7-4e2b-90a5-b4feb1bf38d1",
+      "name": "Receber chamado HTTP",
+      "webhookId": "8daee7c3-2b09-4af2-bf5b-56ff192c18a0"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validação da entrada e seleção de campos: não repassa cabeçalhos nem propriedades extras.\nconst body = $input.first().json.body;\nconst now = new Date().toISOString();\nconst executionId = String($execution.id ?? \"\");\nconst fail = (fields) => [{json:{\n  protocolo:\"novaserv-ack-v1\", aceito:false, validacao:\"INVALIDO\",\n  erro:\"PAYLOAD_INVALIDO\", campos_invalidos:fields,\n  recebido_em:now, execucao_id:executionId, entrega_externa:false\n}}];\nif (!body || typeof body !== \"object\" || Array.isArray(body)) return fail([\"body\"]);\nconst allowedReasons = new Set([\n  \"Incidente de segurança\",\n  \"Consulta fora da base\",\n  \"Base insuficiente para a resposta\",\n  \"Falha na recuperação da base\",\n  \"Falha de integração ou resposta sem fonte\"\n]);\nconst matches = (key, regex) => typeof body[key] === \"string\" && regex.test(body[key]);\nconst checks = {\n  sistema:body.sistema === \"NovaServ AI\",\n  evento:body.evento === \"ABERTURA_CHAMADO\",\n  ambiente:body.ambiente === \"Sprint08\",\n  trace_id:matches(\"trace_id\", /^TRX-[A-F0-9]{8}$/),\n  ticket_id:matches(\"ticket_id\", /^INC-\\d{8}-[A-F0-9]{6}$/),\n  batch_id:matches(\"batch_id\", /^BATCH-[A-F0-9]{12}$/),\n  prioridade:body.prioridade === \"ALTA\" || body.prioridade === \"NORMAL\",\n  motivo:allowedReasons.has(body.motivo),\n  mensagem:typeof body.mensagem === \"string\" && body.mensagem === body.motivo,\n  timestamp:matches(\"timestamp\", /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?(Z|[+-]\\d{2}:\\d{2})$/)\n    && Number.isFinite(Date.parse(body.timestamp))\n};\nconst errors = Object.keys(checks).filter(key => !checks[key]);\nif (!errors.length && (body.prioridade === \"ALTA\") !== (body.motivo === \"Incidente de segurança\"))\n  errors.push(\"prioridade_motivo_incompativel\");\nif (errors.length) return fail(errors);\n// Somente metadados validados; o payload original e o token não vão para o recibo.\nreturn [{json:{\n  validacao:\"VALIDO\", sistema:body.sistema, evento:body.evento, ambiente:body.ambiente,\n  trace_id:body.trace_id, ticket_id:body.ticket_id, batch_id:body.batch_id,\n  prioridade:body.prioridade, motivo:body.motivo,\n  timestamp:body.timestamp, recebido_em:now, execucao_id:executionId\n}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "95ed5b11-1332-410e-95f2-a8bf9f2fa876",
+      "name": "Validar e normalizar"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "9da64fdc-f672-4bf1-942f-f05ca54d370a",
+              "leftValue": "={{ $json.validacao }}",
+              "rightValue": "VALIDO",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        0
+      ],
+      "id": "dd282c9a-406a-4c05-9a71-bb50ff6232d0",
+      "name": "Payload válido?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "ee32e232-3409-4624-820c-f96877f49483",
+              "leftValue": "={{ $json.prioridade }}",
+              "rightValue": "ALTA",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        -112
+      ],
+      "id": "520c106b-7494-4fe8-9778-61d0ef0acf21",
+      "name": "Prioridade alta?"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "6c16619b-eabd-4146-afc7-66b6fb7d2696",
+              "name": "status_triagem",
+              "value": "ESCALONADO_CRITICO",
+              "type": "string"
+            },
+            {
+              "id": "bfd4696b-8437-4eee-95d3-2975ee324202",
+              "name": "destino",
+              "value": "EQUIPE_DE_SEGURANCA",
+              "type": "string"
+            },
+            {
+              "id": "65da9a3c-e29b-41ec-845e-31ba903006a4",
+              "name": "acao",
+              "value": "ATENDIMENTO_PRIORITARIO",
+              "type": "string"
+            },
+            {
+              "id": "445cb857-265c-42f9-af71-16e7e78454ff",
+              "name": "modo_integracao",
+              "value": "HTTP_REAL",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        912,
+        -224
+      ],
+      "id": "945ba997-ee3b-4676-b230-42eeb7da8988",
+      "name": "Triagem de Segurança"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "aeca49c9-f868-403a-8811-367fb0821af5",
+              "name": "status_triagem",
+              "value": "ENCAMINHADO_SUPORTE",
+              "type": "string"
+            },
+            {
+              "id": "db009dea-e3e0-48a3-9b9e-c6c67e6254f0",
+              "name": "destino",
+              "value": "EQUIPE_DE_SUPORTE",
+              "type": "string"
+            },
+            {
+              "id": "c7c6a1cc-0ddf-4d29-9164-0861adeb7130",
+              "name": "acao",
+              "value": "ANALISE_MANUAL",
+              "type": "string"
+            },
+            {
+              "id": "08db1421-31ad-484d-9c15-ba58cf1172c9",
+              "name": "modo_integracao",
+              "value": "HTTP_REAL",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        912,
+        0
+      ],
+      "id": "92323ee1-1073-43f7-bb07-cc360038b10b",
+      "name": "Triagem de Suporte"
+    },
+    {
+      "parameters": {
+        "jsCode": "// O recebimento e a triagem foram executados; não representa entrega a um service desk.\nconst item = $input.first().json;\nreturn [{json:{\n  protocolo:\"novaserv-ack-v1\", aceito:true,\n  ticket_id:item.ticket_id, trace_id:item.trace_id, batch_id:item.batch_id,\n  prioridade:item.prioridade, destino:item.destino, status_triagem:item.status_triagem,\n  acao:item.acao, execucao_id:item.execucao_id, recebido_em:item.recebido_em,\n  entrega_externa:false\n}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        -112
+      ],
+      "id": "913f08e7-6cb2-44bc-bf88-86929fb43cd0",
+      "name": "Gerar recibo de triagem"
+    },
+    {
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1392,
+        -112
+      ],
+      "id": "3b628b37-f43b-4d1d-98a6-a891a085503c",
+      "name": "Confirmar recebimento • HTTP 200"
+    },
+    {
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        672,
+        192
+      ],
+      "id": "59cac6c5-9f28-4334-b556-088ac5e41024",
+      "name": "Rejeitar dados • HTTP 400"
+    }
+  ],
+  "connections": {
+    "Receber chamado HTTP": {
+      "main": [
+        [
+          {
+            "node": "Validar e normalizar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar e normalizar": {
+      "main": [
+        [
+          {
+            "node": "Payload válido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payload válido?": {
+      "main": [
+        [
+          {
+            "node": "Prioridade alta?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rejeitar dados • HTTP 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prioridade alta?": {
+      "main": [
+        [
+          {
+            "node": "Triagem de Segurança",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Triagem de Suporte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triagem de Segurança": {
+      "main": [
+        [
+          {
+            "node": "Gerar recibo de triagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triagem de Suporte": {
+      "main": [
+        [
+          {
+            "node": "Gerar recibo de triagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gerar recibo de triagem": {
+      "main": [
+        [
+          {
+            "node": "Confirmar recebimento • HTTP 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
